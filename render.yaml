@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: phishguard-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT app:app
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: web
+    runtime: static
+    name: phishguard-frontend
+    rootDir: frontend
+    buildCommand: |
+      case "$API_BASE_URL" in
+        http://*|https://*) api_url="$API_BASE_URL" ;;
+        *) api_url="https://$API_BASE_URL" ;;
+      esac
+      printf 'window.PHISHGUARD_API_URL = "%s";\n' "$api_url" > config.js
+    staticPublishPath: .
+    envVars:
+      - key: API_BASE_URL
+        fromService:
+          type: web
+          name: phishguard-api
+          property: host

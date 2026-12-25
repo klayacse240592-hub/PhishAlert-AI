@@ -7,19 +7,22 @@ from analyzer import analyze_email, analyze_url
 
 load_dotenv()
 
-EMAIL_USER = os.getenv("GMAIL_USER")
-EMAIL_PASS = os.getenv("GMAIL_APP_PASSWORD")
-
-
 def extract_links(text):
     return re.findall(r'https?://\S+', text)
 
 
 def scan_inbox(limit=10):
+    email_user = os.getenv("GMAIL_USER")
+    email_pass = os.getenv("GMAIL_APP_PASSWORD")
+    if not email_user or not email_pass:
+        raise RuntimeError(
+            "Gmail scanning is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD."
+        )
+
     results = []
 
     mail = imaplib.IMAP4_SSL("imap.gmail.com")
-    mail.login(EMAIL_USER, EMAIL_PASS)
+    mail.login(email_user, email_pass)
     mail.select("inbox")
 
     _, data = mail.search(None, "ALL")

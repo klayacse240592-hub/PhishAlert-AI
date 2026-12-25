@@ -5,25 +5,102 @@ from flask_bcrypt import Bcrypt
 from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 from datetime import timedelta
 import os
+from urllib.parse import urlsplit
 from analyzer import analyze_url, analyze_email
 from models import db, User, ScanResult
 import cv2
 import numpy as np
 from gmail_scanner import scan_inbox
+from sqlalchemy import text
 
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": "*"}})
 
 # Configuration
-app.config['SECRET_KEY'] = 'phishguard-secret-key-2024'
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///phishguard.db'
+is_production = os.getenv('APP_ENV') == 'production'
+cors_origins = os.getenv('CORS_ORIGINS')
+if cors_origins:
+    cors_origins = [
+        origin.strip().rstrip('/') if '://' in origin else f'https://{origin.strip()}'
+        for origin in cors_origins.split(',')
+        if origin.strip()
+    ]
+else:
+    if is_production:
+        raise RuntimeError('CORS_ORIGINS must be configured in production.')
+    cors_origins = '*'
+if is_production:
+    parsed_origins = [urlsplit(origin) for origin in cors_origins]
+    if not parsed_origins or any(
+        origin.scheme not in ('https', 'chrome-extension')
+        or not origin.netloc
+        or '*' in origin.netloc
+        or origin.username
+        or origin.password
+        or origin.path
+        or origin.query
+        or origin.fragment
+        for origin in parsed_origins
+    ):
+        raise RuntimeError(
+            'CORS_ORIGINS must contain exact HTTPS or browser-extension origins in production.'
+        )
+CORS(app, resources={r"/api/*": {"origins": cors_origins}})
+
+database_url = os.getenv('DATABASE_URL', 'sqlite:///phishguard.db')
+if database_url.startswith('postgres://'):
+    database_url = database_url.replace('postgres://', 'postgresql+psycopg://', 1)
+elif database_url.startswith('postgresql://'):
+    database_url = database_url.replace('postgresql://', 'postgresql+psycopg://', 1)
+
+secret_key = os.getenv('SECRET_KEY')
+jwt_secret_key = os.getenv('JWT_SECRET_KEY')
+if is_production:
+    if not secret_key or not jwt_secret_key:
+        raise RuntimeError('SECRET_KEY and JWT_SECRET_KEY must be configured in production.')
+    placeholder_secrets = {
+        'local-development-only',
+        'phishguard-secret-key-2024',
+        'jwt-secret-phishguard',
+        'change-me',
+        'secret',
+    }
+    normalized_secret_key = secret_key.strip().lower()
+    normalized_jwt_secret_key = jwt_secret_key.strip().lower()
+    if (
+        normalized_secret_key in placeholder_secrets
+        or len(secret_key.strip()) < 32
+    ):
+        raise RuntimeError(
+            'SECRET_KEY must be at least 32 characters and must not use a placeholder value.'
+        )
+    if (
+        normalized_jwt_secret_key in placeholder_secrets
+        or len(jwt_secret_key.strip()) < 32
+    ):
+        raise RuntimeError(
+            'JWT_SECRET_KEY must be at least 32 characters and must not use a placeholder value.'
+        )
+    if secret_key.strip() == jwt_secret_key.strip():
+        raise RuntimeError(
+            'SECRET_KEY and JWT_SECRET_KEY must have different values.'
+        )
+    if not database_url.startswith(('postgres://', 'postgresql://', 'postgresql+psycopg://')):
+        raise RuntimeError('DATABASE_URL must use PostgreSQL in production.')
+
+app.config['SECRET_KEY'] = secret_key or 'local-development-only'
+app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['JWT_SECRET_KEY'] = 'jwt-secret-phishguard'
+if database_url.startswith(('postgres://', 'postgresql://', 'postgresql+psycopg://')):
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True}
+app.config['JWT_SECRET_KEY'] = jwt_secret_key or 'local-development-only'
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=24)
 
 db.init_app(app)
 bcrypt = Bcrypt(app)
 jwt = JWTManager(app)
+
+with app.app_context():
+    db.create_all()
 
 # ─── AUTH ROUTES ────────────────────────────────────────────────────────────
 
@@ -152,8 +229,7 @@ def dashboard():
         day = s.created_at.strftime('%b %d')
         if day in activity:
             activity[day][s.verdict.lower()] = activity[day].get(s.verdict.lower(), 0) + 1
-
-        return jsonify({
+    return jsonify({
         'stats': {
             'total_scans': total,
             'phishing_detected': phishing,
@@ -181,7 +257,12 @@ def history():
 
 @app.route('/api/health', methods=['GET'])
 def health():
-    return jsonify({'status': 'ok', 'service': 'PhishGuard API'})
+    try:
+        db.session.execute(text('SELECT 1'))
+        return jsonify({'status': 'ok', 'service': 'PhishGuard API'})
+    except Exception:
+        app.logger.exception('Database health check failed')
+        return jsonify({'status': 'error', 'service': 'PhishGuard API'}), 503
 
 @app.route('/api/extension/scan', methods=['POST'])
 def extension_scan():
@@ -230,19 +311,31 @@ def scan_qr():
             'indicators': result.get('indicators', [])
         }), 200
 
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    except Exception:
+        app.logger.exception('QR scan failed')
+        return jsonify({'error': 'QR scan could not be completed'}), 500
 
 @app.route('/api/scan/gmail', methods=['GET'])
+@jwt_required()
 def scan_gmail():
+    gmail_user = os.getenv('GMAIL_USER')
+    gmail_app_password = os.getenv('GMAIL_APP_PASSWORD')
+    if not gmail_user or not gmail_app_password:
+        return jsonify({
+            'error': 'Gmail scanning is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.'
+        }), 503
     try:
         data = scan_inbox(10)
         return jsonify(data)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500    
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 503
+    except Exception:
+        app.logger.exception('Gmail scan failed')
+        return jsonify({"error": "Gmail scan could not be completed"}), 500
 
 if __name__ == '__main__':
-    with app.app_context():
-        db.create_all()
-        print("✅ Database initialized")
-    app.run(debug=True, port=5000)
+    app.run(
+        host='0.0.0.0',
+        port=int(os.getenv('PORT', 5000)),
+        debug=os.getenv('FLASK_DEBUG') == '1'
+    )

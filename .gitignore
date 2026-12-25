@@ -1,0 +1,24 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python cache
+**/__pycache__/
+*.py[cod]
+
+# Local databases
+backend/instance/*.db*
+backend/instance/*.sqlite
+backend/instance/*.sqlite3
+
+# Virtual environments
+venv/
+.venv/
+
+# Editor and OS files
+.vscode/
+.DS_Store
+Thumbs.db

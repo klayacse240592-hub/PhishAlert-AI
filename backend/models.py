@@ -40,7 +40,7 @@ class ScanResult(db.Model):
         import ast
         try:
             indicators = ast.literal_eval(self.indicators)
-        except:
+        except (SyntaxError, ValueError, TypeError):
             indicators = []
         return {
             'id': self.id,
