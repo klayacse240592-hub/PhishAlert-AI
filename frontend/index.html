@@ -1211,6 +1211,7 @@ tr:hover td{background:rgba(255,255,255,0.02)}
 <!-- Toast -->
 <div class="toast" id="toast"></div>
 
+<script src="config.js"></script>
 <script>
   function speakResult(verdict) {
     const msg = new SpeechSynthesisUtterance();
@@ -1229,7 +1230,9 @@ tr:hover td{background:rgba(255,255,255,0.02)}
     speechSynthesis.cancel();
     speechSynthesis.speak(msg);
 }
-const API = 'http://127.0.01:5000/api';
+const API_BASE_URL = window.PHISHGUARD_API_URL;
+if (!API_BASE_URL) throw new Error('Backend API URL is not configured. Check config.js.');
+const API = `${API_BASE_URL.replace(/\/+$/, '')}/api`;
 let token = localStorage.getItem('pg_token');
 let currentUser = JSON.parse(localStorage.getItem('pg_user') || 'null');
 let allHistory = [];
@@ -1569,7 +1572,7 @@ async function scanQR() {
     "<p style='color:#60a5fa'>Scanning QR code...</p>";
 
   try {
-    const response = await fetch("http://127.0.0.1:5000/api/scan/qr", {
+    const response = await fetch(API + "/scan/qr", {
       method: "POST",
       body: formData
     });
@@ -1607,8 +1610,14 @@ async function loadMailShield() {
   results.innerHTML = "";
 
   try {
-    const res = await fetch("http://127.0.0.1:5000/api/scan/gmail");
+    const res = await fetch(API + "/scan/gmail", {
+      headers: { Authorization: "Bearer " + token }
+    });
     const data = await res.json();
+    if (!res.ok) {
+      stats.innerHTML = `<span style="color:#f87171;">${data.error || "Gmail scan failed."}</span>`;
+      return;
+    }
 
     let phishing = 0;
     let suspicious = 0;
